@@ -49,9 +49,13 @@ on:
         required: false
         default: ''
       config_file:
-        description: '使用的配置文件（一般留 auto）'
+        description: '使用的配置文件（auto=按机型/SoC 自动；custom=自定义配置）'
         required: false
         default: 'auto'
+        type: choice
+        options:
+          - auto
+          - custom
       upload_release:
         description: '发布到 Release'
         required: true
@@ -223,6 +227,8 @@ jobs:
           else
             CFG="configs/${SOC}.config"
           fi
+        elif [ "$CONFIG_NAME" = "custom" ]; then
+          CFG="configs/${SOC}-custom.config"
         elif [ -n "$CONFIG_NAME" ]; then
           CFG="$CONFIG_NAME"
         fi
