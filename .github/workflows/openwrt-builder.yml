@@ -126,7 +126,6 @@ permissions:
   actions: write    # 删除旧 workflow run
 jobs:
   build:
-    if: github.event.inputs.profile_custom != 'diag'
     # ponwrt 走 ImmortalWrt 主线（内核 6.18），用 24.04 而非模板默认的 22.04：
     # 22.04 的 gcc-11 / python3.10 编 6.18 内核与新版 host 工具时会踩坑
     runs-on: ubuntu-24.04
@@ -552,12 +551,14 @@ jobs:
           build_dir/toolchain-*
           build_dir/host
         key: toolchain-v4-${{ steps.tc.outputs.fingerprint }}
-        # 兜底顺序 v2 → v1：
+        # 兜底顺序 v3 → v2 → v1：
+        #   v3 = 旧的 mtime 版 PKG_FILES_MD5（每次 checkout 后 .prepared 哈希都变）
         #   v2 = 内容齐（含 build_dir/host），但戳记只推到「现在」→ 命中后仍会重编
         #   v1 = 只有 staging_dir，连 build_dir/host 都没有
-        # v3 与 v2 的内容完全一样，唯一区别是编译前会把戳记推到未来，
-        # 所以「前缀命中 v2」这一次不会重编，编完直接存成 v3；
-        # 之后三个分支都精确命中 v3，不再有任何前缀命中。
+        # v4 = 改用内容哈希（include/depends.mk 的 find_md5_reproducible），
+        #      并只把顶层/toolchain 戳记推到未来，host 工具戳记保留原始顺序。
+        # 前缀命中 v3 时本次会重建 host tools（约 15~20 分钟）并回写 v4，
+        # 之后精确命中 v4，不再重编。
         restore-keys: |
           toolchain-v3-${{ steps.tc.outputs.fingerprint }}
           toolchain-v2-${{ steps.tc.outputs.fingerprint }}
@@ -569,9 +570,10 @@ jobs:
       #
       # 分两批 touch：
       #   第 1 批 普通文件（源码/对象文件）      → 现在
-      #   第 2 批 戳记（stamp/、.built、.prepared…）→ 未来（now + 6h）
+      #   第 2 批 顶层/toolchain 戳记           → 未来（now + 6h）
+      #   host 工具的 .prepared/.configured/.built 和 .*_installed 保持缓存原值
       #
-      # ★ 第 2 批必须推到「未来」，不是「现在」。原因：
+      # ★ 顶层/toolchain 戳记必须推到「未来」，不是「现在」。原因：
       #
       #     tools/Makefile:
       #       $(STAGING_DIR)/.prepared: $(TMP_DIR)/.build
@@ -817,12 +819,11 @@ jobs:
     - name: Save toolchain cache
       # 保存条件 = 「key 没有精确存在」（cache-hit != 'true'）。
       #
-      # ★ 这一条同时覆盖了「前缀命中也要回写」，这正是 v3 迁移能落地的关键：
-      #   restore-keys 兜底到 v2/v1 时 cache-hit 是 'false' —— 虽然恢复了东西，
-      #   但那是旧版内容（戳记只推到「现在」，命中后仍会重编）。
-      #   本次编完必须存一份 v3，之后三个分支才能精确命中。
-      #   反过来说，v3 已精确存在时再存毫无意义（同 key 不可覆盖），
-      #   真要强制重建就升 v4，或者用 Toolchain Builder 的 force_rebuild。
+      # ★ 这一条同时覆盖了「前缀命中也要回写」，这正是 v4 迁移能落地的关键：
+      #   restore-keys 兜底到 v3/v2/v1 时 cache-hit 是 'false' —— 虽然恢复了东西，
+      #   但那是旧版内容（哈希/戳记不匹配）。本次编完必须存一份 v4，之后才能精确命中。
+      #   反过来说，v4 已精确存在时再存毫无意义（同 key 不可覆盖），
+      #   真要强制重建就升 v5，或者用 Toolchain Builder 的 force_rebuild。
       #
       # ⚠ 必须再要求「指纹非空」。
       #   前面的「强制目标平台与机型」一旦失败，后面的「计算工具链指纹」就是
@@ -926,48 +927,3 @@ jobs:
           echo "删除旧 release: $tag"
           gh release delete "$tag" --yes --cleanup-tag || echo "警告：$tag 删除失败，跳过"
         done < /tmp/old-tags.txt
-
-  diag:
-    if: github.event.inputs.profile_custom == 'diag'
-    runs-on: ubuntu-24.04
-    steps:
-    - uses: actions/checkout@main
-    - name: restore v3 cache
-      uses: actions/cache/restore@v5
-      with:
-        path: |
-          staging_dir/host
-          staging_dir/toolchain-*
-          build_dir/toolchain-*
-          build_dir/host
-        key: toolchain-v3-14.4.0-2.46.1-musl-1-89ea73fa8d9fca70
-    - name: prepare config
-      run: |
-        cp configs/rtl9617c-custom.config .config
-        make defconfig >/dev/null 2>&1 || true
-    - name: timestamp fix (new)
-      run: |
-        DIRS="staging_dir/host build_dir/host"
-        for d in staging_dir/toolchain-* build_dir/toolchain-*; do [ -d "$d" ] && DIRS="$DIRS $d"; done
-        FUT=$(date -d 'now + 6 hours' '+%Y-%m-%d %H:%M:%S')
-        find $DIRS -type f ! -path '*/stamp/*' ! -name '.built*' ! -name '.configured*' ! -name '.prepared*' ! -name '.installed*' -exec touch -h {} + 2>/dev/null || true
-        for d in staging_dir/toolchain-* build_dir/toolchain-*; do
-          [ -d "$d" ] || continue
-          find "$d" -type f \( -path '*/stamp/*' -o -name '.built*' -o -name '.configured*' -o -name '.prepared*' -o -name '.installed*' \) -exec touch -h -d "$FUT" {} + 2>/dev/null || true
-        done
-        find staging_dir/host/stamp -maxdepth 1 -type f \( -name '.tools_compile_*' -o -name '.tools_check_*' \) -exec touch -h -d "$FUT" {} + 2>/dev/null || true
-        for f in staging_dir/.prepared staging_dir/host/.prepared; do [ -e "$f" ] && touch -h -d "$FUT" "$f"; done
-        echo "FUT=$FUT"
-    - name: test libtool compile with help2man
-      run: |
-        sudo apt-get -qq update
-        sudo apt-get -qq install -y help2man
-        echo '--- before ---'
-        ls -l --time-style=+%F_%T staging_dir/host/share/aclocal/libtool.m4 staging_dir/host/stamp/.libtool_installed build_dir/host/libtool-*/.prepared* build_dir/host/libtool-*/.configured build_dir/host/libtool-*/.built 2>&1
-        set +e
-        TOPDIR=$PWD make -C tools/libtool compile V=s > /tmp/lt.log 2>&1
-        rc=$?
-        echo "rc=$rc"
-        grep -nE 'rm -rf|bootstrap: Done|configure|config.status|make.*install|Error|error:' /tmp/lt.log | tail -30
-        echo '--- after ---'
-        ls -l staging_dir/host/share/aclocal/libtool.m4 staging_dir/host/bin/libtool staging_dir/host/stamp/.libtool_installed build_dir/host/libtool-*/.prepared* build_dir/host/libtool-*/.configured build_dir/host/libtool-*/.built 2>&1
