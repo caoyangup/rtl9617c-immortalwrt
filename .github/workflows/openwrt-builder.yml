@@ -928,34 +928,14 @@ jobs:
       run: |
         cp configs/rtl9617c-custom.config .config
         make defconfig >/dev/null 2>&1 || true
-        grep -c . .config || true
-    - name: inspect toolchain stamps
+    - name: inspect prepared hashes across tools
       run: |
-        grep -E 'CONFIG_AUTOREMOVE|CONFIG_DEVEL' .config || true
-        echo '--- libtool build dir ---'
-        ls -la build_dir/host/libtool-* 2>&1 | head -30
-        echo '--- staging stamps ---'
-        ls -l staging_dir/host/stamp/.libtool* staging_dir/host/stamp/.tools_compile_* 2>&1 | head
-        echo '--- current make vars ---'
-        TOPDIR=$PWD make -C tools/libtool -p 2>/dev/null | grep -E '^(HOST_STAMP_PREPARED|HOST_STAMP_CONFIGURED|HOST_STAMP_BUILT|HOST_STAMP_INSTALLED|PKG_FILES_MD5|HOST_QUILT|QUILT) *[:?+]?=' | sort -u
-        echo '--- tools stamp var ---'
-        TOPDIR=$PWD make -C tools -p 2>/dev/null | grep -E '^tools/stamp-compile *[:?+]?=' | head
-        echo '--- tools stamps in cache ---'
-        ls -1 staging_dir/host/stamp/.tools_compile_*
-    - name: simulate timestamp fix and libtool compile
-      run: |
-        cd "$GITHUB_WORKSPACE"
-        DIRS="staging_dir/host build_dir/host"
-        for d in staging_dir/toolchain-* build_dir/toolchain-*; do [ -d "$d" ] && DIRS="$DIRS $d"; done
-        FUT=$(date -d 'now + 6 hours' '+%Y-%m-%d %H:%M:%S')
-        find $DIRS -type f ! -path '*/stamp/*' ! -name '.built*' ! -name '.configured*' ! -name '.prepared*' ! -name '.installed*' -exec touch -h {} + 2>/dev/null || true
-        find $DIRS \( -path '*/stamp/*' -o -name '.built*' -o -name '.configured*' -o -name '.prepared*' -o -name '.installed*' \) -exec touch -h -d "$FUT" {} + 2>/dev/null || true
-        for f in staging_dir/.prepared staging_dir/host/.prepared; do [ -e "$f" ] && touch -h -d "$FUT" "$f"; done
-        echo '--- before compile ---'
-        ls -l staging_dir/host/share/aclocal/libtool.m4 staging_dir/host/bin/libtool staging_dir/host/stamp/.libtool_installed build_dir/host/libtool-*/.built 2>&1
-        echo '--- run tools/libtool compile ---'
-        set +e
-        TOPDIR=$PWD make -C tools/libtool compile V=s 2>&1 | tail -50
-        echo "compile rc=$?"
-        echo '--- after compile ---'
-        ls -l staging_dir/host/share/aclocal/libtool.m4 staging_dir/host/bin/libtool staging_dir/host/stamp/.libtool_installed build_dir/host/libtool-*/.built 2>&1
+        for t in tools/*; do
+          [ -f "$t/Makefile" ] || continue
+          n=$(basename "$t")
+          cached=$(find build_dir/host/${n}-* -maxdepth 1 -name '.prepared*' -printf '%f ' 2>/dev/null)
+          [ -n "$cached" ] || continue
+          cur=$(TOPDIR=$PWD make -C "$t" -p 2>/dev/null | sed -n 's/^PKG_FILES_MD5 := //p' | head -1)
+          q=$(find build_dir/host/${n}-* -maxdepth 1 -name '.quilt_used' 2>/dev/null | head -1)
+          echo "$n | cached=$cached | cur=$cur | quilt=${q:+yes}"
+        done
