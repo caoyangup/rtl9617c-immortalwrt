@@ -929,40 +929,33 @@ jobs:
         cp configs/rtl9617c-custom.config .config
         make defconfig >/dev/null 2>&1 || true
         grep -c . .config || true
-    - name: make db probe
+    - name: inspect toolchain stamps
       run: |
-        TOPDIR=$PWD make -C package/libs/musl-fts -p 2>/dev/null | grep -E '^(STAGING_DIR_HOST|STAGING_DIR|STAGING_DIR_HOSTPKG|IS_PACKAGE_BUILD|ACLOCAL_INCLUDE|BUILD_SUBDIR) *[:?+]?=' | sort -u | head -20 || true
-    - name: reproduce real failure
+        grep -E 'CONFIG_AUTOREMOVE|CONFIG_DEVEL' .config || true
+        echo '--- libtool build dir ---'
+        ls -la build_dir/host/libtool-* 2>&1 | head -30
+        echo '--- staging stamps ---'
+        ls -l staging_dir/host/stamp/.libtool* staging_dir/host/stamp/.tools_compile_* 2>&1 | head
+        echo '--- current make vars ---'
+        TOPDIR=$PWD make -C tools/libtool -p 2>/dev/null | grep -E '^(HOST_STAMP_PREPARED|HOST_STAMP_CONFIGURED|HOST_STAMP_BUILT|HOST_STAMP_INSTALLED|PKG_FILES_MD5|HOST_QUILT|QUILT) *[:?+]?=' | sort -u
+        echo '--- tools stamp var ---'
+        TOPDIR=$PWD make -C tools -p 2>/dev/null | grep -E '^tools/stamp-compile *[:?+]?=' | head
+        echo '--- tools stamps in cache ---'
+        ls -1 staging_dir/host/stamp/.tools_compile_*
+    - name: simulate timestamp fix and libtool compile
       run: |
-        cp staging_dir/host/bin/aclocal /tmp/aclocal.orig
-        cat > staging_dir/host/bin/aclocal <<'EOS'
-        #!/bin/sh
-        { echo "PWD=$PWD"; echo "STAGING_DIR_HOST=[$STAGING_DIR_HOST]"; echo "ACLOCAL_INCLUDE=[$ACLOCAL_INCLUDE]"; echo "ARGS=$*"; } >> /tmp/acl_env.log
-        exec /tmp/aclocal.orig "$@"
-        EOS
-        chmod +x staging_dir/host/bin/aclocal
-        echo "--- before ---"
-        ls -l staging_dir/host/share/aclocal/libtool.m4
-        ls -ld staging_dir/hostpkg staging_dir/hostpkg/share/aclocal 2>/dev/null || true
+        cd /workdir/openwrt
+        DIRS="staging_dir/host build_dir/host"
+        for d in staging_dir/toolchain-* build_dir/toolchain-*; do [ -d "$d" ] && DIRS="$DIRS $d"; done
+        FUT=$(date -d 'now + 6 hours' '+%Y-%m-%d %H:%M:%S')
+        find $DIRS -type f ! -path '*/stamp/*' ! -name '.built*' ! -name '.configured*' ! -name '.prepared*' ! -name '.installed*' -exec touch -h {} + 2>/dev/null || true
+        find $DIRS \( -path '*/stamp/*' -o -name '.built*' -o -name '.configured*' -o -name '.prepared*' -o -name '.installed*' \) -exec touch -h -d "$FUT" {} + 2>/dev/null || true
+        for f in staging_dir/.prepared staging_dir/host/.prepared; do [ -e "$f" ] && touch -h -d "$FUT" "$f"; done
+        echo '--- before compile ---'
+        ls -l staging_dir/host/share/aclocal/libtool.m4 staging_dir/host/bin/libtool staging_dir/host/stamp/.libtool_installed build_dir/host/libtool-*/.built 2>&1
+        echo '--- run tools/libtool compile ---'
         set +e
-        rm -rf build_dir/target-*/musl-fts-* tmp/stage-musl-fts
-        mkdir -p staging_dir/target-aarch64_cortex-a53_musl/stamp
-        TOPDIR=$PWD make -C package/libs/musl-fts compile V=s 2>&1 | tail -40
-        echo "=== acl env ==="
-        head -20 /tmp/acl_env.log 2>/dev/null || echo "(aclocal never ran)"
-        echo "=== aclocal.m4 LT_INIT count ==="
-        grep -c 'AC_DEFUN(\[LT_INIT' build_dir/target-*/musl-fts-*/aclocal.m4 2>/dev/null || echo "(no aclocal.m4)"
-        echo "=== after ==="
-        ls -l staging_dir/host/share/aclocal/libtool.m4
-    - name: try fix in autotools.mk
-      run: |
-        sed -i 's|\$(STAGING_DIR)/host/share/aclocal \$(STAGING_DIR_HOSTPKG)/share/aclocal|\$(STAGING_DIR_HOST)/share/aclocal \$(STAGING_DIR)/host/share/aclocal \$(STAGING_DIR_HOSTPKG)/share/aclocal|' include/autotools.mk
-        grep -n 'STAGING_DIR_HOST)/share/aclocal' include/autotools.mk || true
-        : > /tmp/acl_env.log
-        set +e
-        rm -rf build_dir/target-*/musl-fts-* tmp/stage-musl-fts
-        TOPDIR=$PWD make -C package/libs/musl-fts compile V=s 2>&1 | tail -30
-        echo "=== acl env after fix ==="
-        head -20 /tmp/acl_env.log 2>/dev/null || echo "(aclocal never ran)"
-        echo "=== aclocal.m4 LT_INIT count after fix ==="
-        grep -c 'AC_DEFUN(\[LT_INIT' build_dir/target-*/musl-fts-*/aclocal.m4 2>/dev/null || echo "(no aclocal.m4)"
+        TOPDIR=$PWD make -C tools/libtool compile V=s 2>&1 | tail -50
+        echo "compile rc=$?"
+        echo '--- after compile ---'
+        ls -l staging_dir/host/share/aclocal/libtool.m4 staging_dir/host/bin/libtool staging_dir/host/stamp/.libtool_installed build_dir/host/libtool-*/.built 2>&1
