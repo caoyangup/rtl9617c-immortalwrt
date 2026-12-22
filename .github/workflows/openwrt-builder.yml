@@ -933,9 +933,9 @@ jobs:
         for t in tools/*; do
           [ -f "$t/Makefile" ] || continue
           n=$(basename "$t")
-          cached=$(find build_dir/host/${n}-* -maxdepth 1 -name '.prepared*' -printf '%f ' 2>/dev/null)
+          cached=$(find build_dir/host/${n}-* -maxdepth 1 -name '.prepared*' -printf '%f ' 2>/dev/null || true)
           [ -n "$cached" ] || continue
-          cur=$(TOPDIR=$PWD make -C "$t" -p 2>/dev/null | sed -n 's/^PKG_FILES_MD5 := //p' | head -1)
-          q=$(find build_dir/host/${n}-* -maxdepth 1 -name '.quilt_used' 2>/dev/null | head -1)
+          cur=$(TOPDIR=$PWD make -C "$t" -p 2>/dev/null | sed -n 's/^PKG_FILES_MD5 := //p' | head -1 || true)
+          q=$(find build_dir/host/${n}-* -maxdepth 1 -name '.quilt_used' 2>/dev/null | head -1 || true)
           echo "$n | cached=$cached | cur=$cur | quilt=${q:+yes}"
         done
