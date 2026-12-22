@@ -928,14 +928,33 @@ jobs:
       run: |
         cp configs/rtl9617c-custom.config .config
         make defconfig >/dev/null 2>&1 || true
-    - name: inspect prepared hashes across tools
+    - name: timestamp fix (same as build)
       run: |
-        for t in tools/*; do
-          [ -f "$t/Makefile" ] || continue
-          n=$(basename "$t")
-          cached=$(find build_dir/host/${n}-* -maxdepth 1 -name '.prepared*' -printf '%f ' 2>/dev/null || true)
-          [ -n "$cached" ] || continue
-          cur=$(TOPDIR=$PWD make -C "$t" -p 2>/dev/null | sed -n 's/^PKG_FILES_MD5 := //p' | head -1 || true)
-          q=$(find build_dir/host/${n}-* -maxdepth 1 -name '.quilt_used' 2>/dev/null | head -1 || true)
-          echo "$n | cached=$cached | cur=$cur | quilt=${q:+yes}"
+        DIRS="staging_dir/host build_dir/host"
+        for d in staging_dir/toolchain-* build_dir/toolchain-*; do [ -d "$d" ] && DIRS="$DIRS $d"; done
+        FUT=$(date -d 'now + 6 hours' '+%Y-%m-%d %H:%M:%S')
+        find $DIRS -type f ! -path '*/stamp/*' ! -name '.built*' ! -name '.configured*' ! -name '.prepared*' ! -name '.installed*' -exec touch -h {} + 2>/dev/null || true
+        find $DIRS \( -path '*/stamp/*' -o -name '.built*' -o -name '.configured*' -o -name '.prepared*' -o -name '.installed*' \) -exec touch -h -d "$FUT" {} + 2>/dev/null || true
+        for f in staging_dir/.prepared staging_dir/host/.prepared; do [ -e "$f" ] && touch -h -d "$FUT" "$f"; done
+        echo "FUT=$FUT"
+    - name: dry-run what tools would do
+      run: |
+        for t in cmake elfutils libtool automake; do
+          echo "=== tools/$t ==="
+          TOPDIR=$PWD make -C tools/$t -n compile 2>&1 | head -25
         done
+    - name: install help2man and test libtool after touching install stamps to now
+      run: |
+        sudo apt-get -qq update
+        sudo apt-get -qq install -y help2man
+        find staging_dir/host/stamp -maxdepth 1 -type f ! -name '.tools_*' -exec touch -h {} +
+        echo '--- stamp mtimes ---'
+        ls -l --time-style=+%F_%T staging_dir/host/stamp/.libtool_installed build_dir/host/libtool-*/.built 2>&1
+        echo '--- run libtool compile ---'
+        set +e
+        TOPDIR=$PWD make -C tools/libtool compile V=s > /tmp/lt.log 2>&1
+        rc=$?
+        echo "rc=$rc"
+        tail -40 /tmp/lt.log
+        echo '--- after ---'
+        ls -l staging_dir/host/share/aclocal/libtool.m4 staging_dir/host/bin/libtool staging_dir/host/stamp/.libtool_installed build_dir/host/libtool-*/.built 2>&1
