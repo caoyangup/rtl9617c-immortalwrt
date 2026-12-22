@@ -945,6 +945,8 @@ jobs:
         ls -l staging_dir/host/share/aclocal/libtool.m4
         ls -ld staging_dir/hostpkg staging_dir/hostpkg/share/aclocal 2>/dev/null || true
         set +e
+        rm -rf build_dir/target-*/musl-fts-* tmp/stage-musl-fts
+        mkdir -p staging_dir/target-aarch64_cortex-a53_musl/stamp
         TOPDIR=$PWD make -C package/libs/musl-fts compile V=s 2>&1 | tail -40
         echo "=== acl env ==="
         head -20 /tmp/acl_env.log 2>/dev/null || echo "(aclocal never ran)"
@@ -958,6 +960,7 @@ jobs:
         grep -n 'STAGING_DIR_HOST)/share/aclocal' include/autotools.mk || true
         : > /tmp/acl_env.log
         set +e
+        rm -rf build_dir/target-*/musl-fts-* tmp/stage-musl-fts
         TOPDIR=$PWD make -C package/libs/musl-fts compile V=s 2>&1 | tail -30
         echo "=== acl env after fix ==="
         head -20 /tmp/acl_env.log 2>/dev/null || echo "(aclocal never ran)"
