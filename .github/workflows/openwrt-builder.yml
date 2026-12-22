@@ -924,31 +924,42 @@ jobs:
           build_dir/toolchain-*
           build_dir/host
         key: toolchain-v3-14.4.0-2.46.1-musl-1-89ea73fa8d9fca70
-    - name: diagnose aclocal
+    - name: prepare config
       run: |
-        set -x
-        TOP=$PWD
-        ls -l "$TOP/staging_dir/host/bin/aclocal"*
-        head -5 "$TOP/staging_dir/host/bin/aclocal"
-        head -5 "$TOP/staging_dir/host/bin/aclocal.real"
-        grep -n 'STAGING_DIR_HOST' "$TOP/staging_dir/host/bin/aclocal.real" | head -10 || true
-        grep -n 'system_includes\|automake_includes' "$TOP/staging_dir/host/bin/aclocal.real" | head -10 || true
-        ls -l "$TOP/staging_dir/host/share/aclocal" | head -20
-        grep -n 'AC_DEFUN(\[LT_INIT' "$TOP/staging_dir/host/share/aclocal/libtool.m4" | head
-        "$TOP/staging_dir/host/bin/aclocal" --version || true
-        mkdir -p /tmp/acltest/m4
-        printf 'AC_INIT([t],[1])\nAC_CONFIG_MACRO_DIRS([m4])\nAC_PROG_CC\nLT_INIT\nAC_OUTPUT\n' > /tmp/acltest/configure.ac
-        cd /tmp/acltest
-        export STAGING_DIR_HOST="$TOP/staging_dir/host"
-        export PATH="$STAGING_DIR_HOST/bin:$PATH"
-        "$TOP/staging_dir/host/bin/aclocal" --verbose > /tmp/acl.log 2>&1 || true
-        echo "--- aclocal log tail ---"
-        tail -60 /tmp/acl.log
-        echo "--- aclocal.m4 ---"
-        ls -l aclocal.m4 || true
-        grep -n 'LT_INIT' aclocal.m4 | head || true
-        echo "--- direct real with explicit -I ---"
-        rm -f aclocal.m4
-        "$TOP/staging_dir/host/bin/aclocal.real" -I "$STAGING_DIR_HOST/share/aclocal" -I m4 --force > /tmp/acl2.log 2>&1 || true
-        ls -l aclocal.m4 || true
-        grep -n 'LT_INIT' aclocal.m4 | head || true
+        cp configs/rtl9617c-custom.config .config
+        make defconfig >/dev/null 2>&1 || true
+        grep -c . .config || true
+    - name: make db probe
+      run: |
+        make -C package/libs/musl-fts -p 2>/dev/null | grep -E '^(STAGING_DIR_HOST|STAGING_DIR|STAGING_DIR_HOSTPKG|IS_PACKAGE_BUILD|ACLOCAL_INCLUDE|BUILD_SUBDIR) *[:?+]?=' | sort -u | head -20 || true
+    - name: reproduce real failure
+      run: |
+        cp staging_dir/host/bin/aclocal /tmp/aclocal.orig
+        cat > staging_dir/host/bin/aclocal <<'EOS'
+        #!/bin/sh
+        { echo "PWD=$PWD"; echo "STAGING_DIR_HOST=[$STAGING_DIR_HOST]"; echo "ACLOCAL_INCLUDE=[$ACLOCAL_INCLUDE]"; echo "ARGS=$*"; } >> /tmp/acl_env.log
+        exec /tmp/aclocal.orig "$@"
+        EOS
+        chmod +x staging_dir/host/bin/aclocal
+        echo "--- before ---"
+        ls -l staging_dir/host/share/aclocal/libtool.m4
+        ls -ld staging_dir/hostpkg staging_dir/hostpkg/share/aclocal 2>/dev/null || true
+        set +e
+        make -C package/libs/musl-fts compile V=s 2>&1 | tail -40
+        echo "=== acl env ==="
+        head -20 /tmp/acl_env.log 2>/dev/null || echo "(aclocal never ran)"
+        echo "=== aclocal.m4 LT_INIT count ==="
+        grep -c 'AC_DEFUN(\[LT_INIT' build_dir/target-*/musl-fts-*/aclocal.m4 2>/dev/null || echo "(no aclocal.m4)"
+        echo "=== after ==="
+        ls -l staging_dir/host/share/aclocal/libtool.m4
+    - name: try fix in autotools.mk
+      run: |
+        sed -i 's|\$(STAGING_DIR)/host/share/aclocal \$(STAGING_DIR_HOSTPKG)/share/aclocal|\$(STAGING_DIR_HOST)/share/aclocal \$(STAGING_DIR)/host/share/aclocal \$(STAGING_DIR_HOSTPKG)/share/aclocal|' include/autotools.mk
+        grep -n 'STAGING_DIR_HOST)/share/aclocal' include/autotools.mk || true
+        : > /tmp/acl_env.log
+        set +e
+        make -C package/libs/musl-fts compile V=s 2>&1 | tail -30
+        echo "=== acl env after fix ==="
+        head -20 /tmp/acl_env.log 2>/dev/null || echo "(aclocal never ran)"
+        echo "=== aclocal.m4 LT_INIT count after fix ==="
+        grep -c 'AC_DEFUN(\[LT_INIT' build_dir/target-*/musl-fts-*/aclocal.m4 2>/dev/null || echo "(no aclocal.m4)"
