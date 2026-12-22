@@ -551,7 +551,7 @@ jobs:
           staging_dir/toolchain-*
           build_dir/toolchain-*
           build_dir/host
-        key: toolchain-v3-${{ steps.tc.outputs.fingerprint }}
+        key: toolchain-v4-${{ steps.tc.outputs.fingerprint }}
         # 兜底顺序 v2 → v1：
         #   v2 = 内容齐（含 build_dir/host），但戳记只推到「现在」→ 命中后仍会重编
         #   v1 = 只有 staging_dir，连 build_dir/host 都没有
@@ -559,6 +559,7 @@ jobs:
         # 所以「前缀命中 v2」这一次不会重编，编完直接存成 v3；
         # 之后三个分支都精确命中 v3，不再有任何前缀命中。
         restore-keys: |
+          toolchain-v3-${{ steps.tc.outputs.fingerprint }}
           toolchain-v2-${{ steps.tc.outputs.fingerprint }}
           toolchain-${{ steps.tc.outputs.fingerprint }}
 
@@ -610,9 +611,25 @@ jobs:
           ! -name '.prepared*' ! -name '.installed*' \
           -exec touch -h {} + 2>/dev/null || true
 
-        # 第 2 批：戳记 → 未来同一个时刻
-        find $DIRS \( -path '*/stamp/*' -o -name '.built*' -o -name '.configured*' \
-             -o -name '.prepared*' -o -name '.installed*' \) \
+        # 第 2 批：只有「会参与顶层跳过判断」的戳记推到未来：
+        #   - toolchain 目录下的全部戳记
+        #   - tools 的完成戳 staging_dir/host/stamp/.tools_compile_*
+        #
+        # ⚠ host 工具的 .prepared/.configured/.built 和 .*_installed 不能推到未来。
+        #   一旦某个 host 工具因源码变化重新 prepare（会 rm -rf 构建目录），
+        #   make 仍按缓存里“未来”的 .configured/.built 判定它们比新 .prepared 新，
+        #   于是跳过 configure/compile/install —— libtool 的 libtool.m4 就是这样
+        #   被 Host/Uninstall 删掉后再也没装回来，导致 musl-fts 构建失败。
+        #   让这些戳记保持缓存里的原始相对顺序即可。
+        for d in staging_dir/toolchain-* build_dir/toolchain-*; do
+          [ -d "$d" ] || continue
+          find "$d" -type f \
+            \( -path '*/stamp/*' -o -name '.built*' -o -name '.configured*' \
+               -o -name '.prepared*' -o -name '.installed*' \) \
+            -exec touch -h -d "$FUT" {} + 2>/dev/null || true
+        done
+        find staging_dir/host/stamp -maxdepth 1 -type f \
+          \( -name '.tools_compile_*' -o -name '.tools_check_*' \) \
           -exec touch -h -d "$FUT" {} + 2>/dev/null || true
 
         # staging_dir/.prepared 不在 DIRS 里（DIRS 只有 staging_dir/host/*），单独补。
@@ -635,7 +652,7 @@ jobs:
 
     - name: 工具链复用结果
       run: |
-        KEY="toolchain-v3-${{ steps.tc.outputs.fingerprint }}"
+        KEY="toolchain-v4-${{ steps.tc.outputs.fingerprint }}"
         MATCHED="${{ steps.tc_cache.outputs.cache-matched-key }}"
         HIT="${{ steps.tc_cache.outputs.cache-hit }}"
         TOOLS_STAMP=$(ls /workdir/openwrt/staging_dir/host/stamp/.tools_compile_* 2>/dev/null | wc -l)
@@ -825,7 +842,7 @@ jobs:
           staging_dir/toolchain-*
           build_dir/toolchain-*
           build_dir/host
-        key: toolchain-v3-${{ steps.tc.outputs.fingerprint }}
+        key: toolchain-v4-${{ steps.tc.outputs.fingerprint }}
 
     - name: Check space usage
       if: (!cancelled())
@@ -915,7 +932,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@main
-    - name: restore toolchain cache
+    - name: restore v3 cache
       uses: actions/cache/restore@v5
       with:
         path: |
@@ -928,33 +945,29 @@ jobs:
       run: |
         cp configs/rtl9617c-custom.config .config
         make defconfig >/dev/null 2>&1 || true
-    - name: timestamp fix (same as build)
+    - name: timestamp fix (new)
       run: |
         DIRS="staging_dir/host build_dir/host"
         for d in staging_dir/toolchain-* build_dir/toolchain-*; do [ -d "$d" ] && DIRS="$DIRS $d"; done
         FUT=$(date -d 'now + 6 hours' '+%Y-%m-%d %H:%M:%S')
         find $DIRS -type f ! -path '*/stamp/*' ! -name '.built*' ! -name '.configured*' ! -name '.prepared*' ! -name '.installed*' -exec touch -h {} + 2>/dev/null || true
-        find $DIRS \( -path '*/stamp/*' -o -name '.built*' -o -name '.configured*' -o -name '.prepared*' -o -name '.installed*' \) -exec touch -h -d "$FUT" {} + 2>/dev/null || true
+        for d in staging_dir/toolchain-* build_dir/toolchain-*; do
+          [ -d "$d" ] || continue
+          find "$d" -type f \( -path '*/stamp/*' -o -name '.built*' -o -name '.configured*' -o -name '.prepared*' -o -name '.installed*' \) -exec touch -h -d "$FUT" {} + 2>/dev/null || true
+        done
+        find staging_dir/host/stamp -maxdepth 1 -type f \( -name '.tools_compile_*' -o -name '.tools_check_*' \) -exec touch -h -d "$FUT" {} + 2>/dev/null || true
         for f in staging_dir/.prepared staging_dir/host/.prepared; do [ -e "$f" ] && touch -h -d "$FUT" "$f"; done
         echo "FUT=$FUT"
-    - name: dry-run what tools would do
-      run: |
-        for t in cmake elfutils libtool automake; do
-          echo "=== tools/$t ==="
-          TOPDIR=$PWD make -C tools/$t -n compile 2>&1 | head -25
-        done
-    - name: install help2man and test libtool after touching install stamps to now
+    - name: test libtool compile with help2man
       run: |
         sudo apt-get -qq update
         sudo apt-get -qq install -y help2man
-        find staging_dir/host/stamp -maxdepth 1 -type f ! -name '.tools_*' -exec touch -h {} +
-        echo '--- stamp mtimes ---'
-        ls -l --time-style=+%F_%T staging_dir/host/stamp/.libtool_installed build_dir/host/libtool-*/.built 2>&1
-        echo '--- run libtool compile ---'
+        echo '--- before ---'
+        ls -l --time-style=+%F_%T staging_dir/host/share/aclocal/libtool.m4 staging_dir/host/stamp/.libtool_installed build_dir/host/libtool-*/.prepared* build_dir/host/libtool-*/.configured build_dir/host/libtool-*/.built 2>&1
         set +e
         TOPDIR=$PWD make -C tools/libtool compile V=s > /tmp/lt.log 2>&1
         rc=$?
         echo "rc=$rc"
-        tail -40 /tmp/lt.log
+        grep -nE 'rm -rf|bootstrap: Done|configure|config.status|make.*install|Error|error:' /tmp/lt.log | tail -30
         echo '--- after ---'
-        ls -l staging_dir/host/share/aclocal/libtool.m4 staging_dir/host/bin/libtool staging_dir/host/stamp/.libtool_installed build_dir/host/libtool-*/.built 2>&1
+        ls -l staging_dir/host/share/aclocal/libtool.m4 staging_dir/host/bin/libtool staging_dir/host/stamp/.libtool_installed build_dir/host/libtool-*/.prepared* build_dir/host/libtool-*/.configured build_dir/host/libtool-*/.built 2>&1
