@@ -944,7 +944,7 @@ jobs:
         ls -1 staging_dir/host/stamp/.tools_compile_*
     - name: simulate timestamp fix and libtool compile
       run: |
-        cd /workdir/openwrt
+        cd "$GITHUB_WORKSPACE"
         DIRS="staging_dir/host build_dir/host"
         for d in staging_dir/toolchain-* build_dir/toolchain-*; do [ -d "$d" ] && DIRS="$DIRS $d"; done
         FUT=$(date -d 'now + 6 hours' '+%Y-%m-%d %H:%M:%S')
