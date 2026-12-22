@@ -126,6 +126,7 @@ permissions:
   actions: write    # 删除旧 workflow run
 jobs:
   build:
+    if: github.event.inputs.profile_custom != 'diag'
     # ponwrt 走 ImmortalWrt 主线（内核 6.18），用 24.04 而非模板默认的 22.04：
     # 22.04 的 gcc-11 / python3.10 编 6.18 内核与新版 host 工具时会踩坑
     runs-on: ubuntu-24.04
@@ -908,3 +909,46 @@ jobs:
           echo "删除旧 release: $tag"
           gh release delete "$tag" --yes --cleanup-tag || echo "警告：$tag 删除失败，跳过"
         done < /tmp/old-tags.txt
+
+  diag:
+    if: github.event.inputs.profile_custom == 'diag'
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@main
+    - name: restore toolchain cache
+      uses: actions/cache/restore@v5
+      with:
+        path: |
+          staging_dir/host
+          staging_dir/toolchain-*
+          build_dir/toolchain-*
+          build_dir/host
+        key: toolchain-v3-14.4.0-2.46.1-musl-1-89ea73fa8d9fca70
+    - name: diagnose aclocal
+      run: |
+        set -x
+        TOP=$PWD
+        ls -l "$TOP/staging_dir/host/bin/aclocal"*
+        head -5 "$TOP/staging_dir/host/bin/aclocal"
+        head -5 "$TOP/staging_dir/host/bin/aclocal.real"
+        grep -n 'STAGING_DIR_HOST' "$TOP/staging_dir/host/bin/aclocal.real" | head -10 || true
+        grep -n 'system_includes\|automake_includes' "$TOP/staging_dir/host/bin/aclocal.real" | head -10 || true
+        ls -l "$TOP/staging_dir/host/share/aclocal" | head -20
+        grep -n 'AC_DEFUN(\[LT_INIT' "$TOP/staging_dir/host/share/aclocal/libtool.m4" | head
+        "$TOP/staging_dir/host/bin/aclocal" --version || true
+        mkdir -p /tmp/acltest/m4
+        printf 'AC_INIT([t],[1])\nAC_CONFIG_MACRO_DIRS([m4])\nAC_PROG_CC\nLT_INIT\nAC_OUTPUT\n' > /tmp/acltest/configure.ac
+        cd /tmp/acltest
+        export STAGING_DIR_HOST="$TOP/staging_dir/host"
+        export PATH="$STAGING_DIR_HOST/bin:$PATH"
+        "$TOP/staging_dir/host/bin/aclocal" --verbose > /tmp/acl.log 2>&1 || true
+        echo "--- aclocal log tail ---"
+        tail -60 /tmp/acl.log
+        echo "--- aclocal.m4 ---"
+        ls -l aclocal.m4 || true
+        grep -n 'LT_INIT' aclocal.m4 | head || true
+        echo "--- direct real with explicit -I ---"
+        rm -f aclocal.m4
+        "$TOP/staging_dir/host/bin/aclocal.real" -I "$STAGING_DIR_HOST/share/aclocal" -I m4 --force > /tmp/acl2.log 2>&1 || true
+        ls -l aclocal.m4 || true
+        grep -n 'LT_INIT' aclocal.m4 | head || true
