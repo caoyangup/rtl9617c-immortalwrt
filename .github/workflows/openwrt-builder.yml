@@ -735,6 +735,41 @@ jobs:
         #   → 这一步把它删残 → sing-box 1.14.3 编译失败。
         find dl -maxdepth 1 -type f -size -1024c -printf '%s\t%p\n' -exec rm -f {} + || true
 
+    - name: 自检 host libtool m4
+      # 工具链缓存里的 tools/libtool 可能没把 libtool.m4 等装进
+      # staging_dir/host/share/aclocal。缓存命中后 tools 阶段整体跳过 → 不会自愈。
+      # 症状（run 50892944404 的 musl-fts 卡了 1 小时）：
+      #   Makefile.am:3: error: Libtool library used but 'LIBTOOL' is undefined
+      #   ./configure: line 4874: LT_INIT: command not found
+      # 缺了就按官方规则重编 tools/libtool（约 1~2 分钟），并用 autoconf 实测确认可用。
+      if: env.REUSE_TOOLCHAIN == 'true' && steps.tc_cache.outputs.cache-matched-key != ''
+      run: |
+        cd /workdir/openwrt
+        TOP=$PWD
+        A="$TOP/staging_dir/host/share/aclocal"
+        if [ -f "$A/libtool.m4" ] && grep -q 'AC_DEFUN(\[LT_INIT' "$A/libtool.m4"; then
+          echo "✅ $A/libtool.m4 正常"
+        else
+          echo "::warning::$A/libtool.m4 缺失或不完整，重建 tools/libtool"
+          rm -rf build_dir/host/libtool-* staging_dir/host/stamp/.libtool_*
+          ls -l "$A" 2>/dev/null | head -10 || true
+          make tools/libtool/compile V=s || make tools/libtool/compile V=s
+          ls -l "$A"/libtool.m4 "$A"/ltoptions.m4 2>&1 || true
+        fi
+
+        # 快速自检：autoconf 必须能把 LT_INIT 展开成 shell 代码；
+        # 展开不了就立刻失败，别等 1 小时后在某个包里挂。
+        T=$(mktemp -d)
+        printf 'AC_INIT([t],[1])\nAC_PROG_CC\nLT_INIT\n' > "$T/configure.ac"
+        (cd "$T" && PATH="$TOP/staging_dir/host/bin:$PATH" \
+          "$TOP/staging_dir/host/bin/autoconf" --prepend-include="$A" -o configure) >"$T/out" 2>&1 || true
+        if [ ! -s "$T/configure" ] || grep -qw LT_INIT "$T/configure"; then
+          echo "::error::autoconf 无法展开 LT_INIT（host libtool.m4 不可用）"
+          cat "$T/out" || true
+          exit 1
+        fi
+        echo "✅ autoconf 能正常展开 LT_INIT"
+
     - name: Compile the firmware
       id: compile
       run: |
