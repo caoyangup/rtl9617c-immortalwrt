@@ -16,7 +16,13 @@ find_md5_reproducible=find $(wildcard $(1)) -type f $(patsubst -x,-and -not -pat
 
 # Make expands the names of the prepared stamps several times, so hash the
 # package files only on first use.
-PKG_FILES_MD5=$(eval PKG_FILES_MD5:=$(shell $(call $(if $(CONFIG_AUTOREMOVE),find_md5_reproducible,find_md5),${CURDIR} $(PKG_FILE_DEPENDS),)))$(PKG_FILES_MD5)
+#
+# Always use the reproducible (content-only) hash here. The mtime-inclusive
+# find_md5 makes the prepared stamp name change on every fresh checkout, so a
+# restored toolchain cache misses every host tool's .prepared* stamp and
+# re-runs Host/Prepare (which wipes the build dir and, for libtool, deletes
+# the installed libtool.m4). rdep still uses find_md5 below.
+PKG_FILES_MD5=$(eval PKG_FILES_MD5:=$(shell $(call find_md5_reproducible,${CURDIR} $(PKG_FILE_DEPENDS),)))$(PKG_FILES_MD5)
 
 define rdep
   .PRECIOUS: $(2)
